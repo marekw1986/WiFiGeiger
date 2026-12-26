@@ -6,6 +6,7 @@
 void mqtt_client_init(void);
 void mqtt_client_deinit(void);
 void mqtt_client_stop(void);
+void mqtt_client_handle(void);
 time_t mqtt_get_last_log_time(void);
 uint8_t mqtt_get_connection_status(void);
 

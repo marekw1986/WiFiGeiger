@@ -104,6 +104,9 @@ void i2c_task_example(void *arg) {
 		
 		time(&now);
 		localtime_r(&now, &timeinfo);	
+		
+		mqtt_client_handle();	//may block for a while when connection is lost
+		
 		//printf("Sivert: %f, CPM: %d\r\n", cpm2sievert(geiger_get_cpm()), geiger_get_cpm());
 		//printf(asctime(&timeinfo));
 		//vTaskDelay(1000 / portTICK_RATE_MS);

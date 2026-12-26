@@ -25,24 +25,22 @@
 #include "config.h"
 #include "mqtt_client.h"
 #include "mqtt_log.h"
+#include "hamqtt.h"
 #include "geiger.h"
 #include "ds3231.h"
 
 
 static const char *TAG = "MQTT log";
 static char mqtt_uri[512];
-static char mqtt_topic[64];
 
 esp_mqtt_client_config_t mqtt_cfg = {
 	//.uri = "mqtt://192.168.1.105:1883",
 };
 
-esp_mqtt_client_handle_t client;
-os_timer_t mqtt_timer;
+esp_mqtt_client_handle_t client = NULL;
 static uint8_t mqtt_connected = 0;
 static time_t mqtt_last_log_time = 0;
 
-void mqtt_timer_func (void* arg);
 static void connect_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
 static void disconnect_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
 
@@ -50,31 +48,17 @@ static void disconnect_handler(void* arg, esp_event_base_t event_base, int32_t e
 static esp_err_t mqtt_event_handler_cb(esp_mqtt_event_handle_t event)
 {
     esp_mqtt_client_handle_t client = event->client;
-    int msg_id;
-    char *data;
     // your_context_t *context = event->context;
     switch (event->event_id) {
         case MQTT_EVENT_CONNECTED:
             ESP_LOGI(TAG, "MQTT_EVENT_CONNECTED");
             mqtt_connected = 1;
-            if (get_uptime() > 59) {
-				data = constructDataJSON();
-				if (data) {
-					msg_id = esp_mqtt_client_publish(client, mqtt_topic, data, 0, 1, 0);
-					free(data);
-					ESP_LOGI(TAG, "sent publish successful, msg_id=%d", msg_id);
-				}
-			}
-			else {
-				os_timer_disarm(&mqtt_timer);
-				os_timer_setfn(&mqtt_timer, mqtt_timer_func, NULL);
-				os_timer_arm(&mqtt_timer, 60000, 0);
-			}
+            hamqtt_connected(client);
             break;
         case MQTT_EVENT_DISCONNECTED:
             ESP_LOGI(TAG, "MQTT_EVENT_DISCONNECTED");
-            os_timer_disarm(&mqtt_timer);
             mqtt_connected = 0;
+            hamqtt_disconnected();
             break;
 
         case MQTT_EVENT_SUBSCRIBED:
@@ -88,20 +72,18 @@ static esp_err_t mqtt_event_handler_cb(esp_mqtt_event_handle_t event)
         case MQTT_EVENT_PUBLISHED:
             ESP_LOGI(TAG, "MQTT_EVENT_PUBLISHED, msg_id=%d", event->msg_id);
             mqtt_last_log_time = get_uptime();
-            os_timer_disarm(&mqtt_timer);
-            os_timer_setfn(&mqtt_timer, mqtt_timer_func, NULL);
-            os_timer_arm(&mqtt_timer, 30000, 0);
+            hamqtt_published(event->msg_id);
             break;
         case MQTT_EVENT_DATA:
             ESP_LOGI(TAG, "MQTT_EVENT_DATA");
             printf("TOPIC=%.*s\r\n", event->topic_len, event->topic);
             printf("DATA=%.*s\r\n", event->data_len, event->data);
+            if (event->data_len == event->total_data_len) {
+                hamqtt_received(event->topic, event->topic_len, event->data, event->data_len);
+            }
             break;
         case MQTT_EVENT_ERROR:
             ESP_LOGI(TAG, "MQTT_EVENT_ERROR");
-			os_timer_disarm(&mqtt_timer);
-            os_timer_setfn(&mqtt_timer, mqtt_timer_func, NULL);
-            os_timer_arm(&mqtt_timer, 30000, 0);
             break;
         default:
             ESP_LOGI(TAG, "Other event id:%d", event->event_id);
@@ -136,7 +118,13 @@ void mqtt_client_init(void) {
 	}
     mqtt_cfg.uri = mqtt_uri;
 	//strncpy(mqtt_server, config.mqtt_server, sizeof(config.mqtt_server)-1);
-	strncpy(mqtt_topic, config.mqtt_topic, sizeof(config.mqtt_topic)-1);
+	hamqtt_init(config.mqtt_topic);
+	//Broker publishes this message when the connection is lost
+	mqtt_cfg.lwt_topic = hamqtt_get_status_topic();
+	mqtt_cfg.lwt_msg = "offline";
+	mqtt_cfg.lwt_qos = 1;
+	mqtt_cfg.lwt_retain = 1;
+	mqtt_cfg.keepalive = 60;
 	client = esp_mqtt_client_init(&mqtt_cfg);
     esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, mqtt_event_handler, client);
 	ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &connect_handler, &client));
@@ -146,12 +134,14 @@ void mqtt_client_deinit(void) {
 	ESP_LOGI(TAG, "Deinitializing MQTT client");
 	mqtt_client_stop();
 	esp_mqtt_client_destroy(client);
+	client = NULL;
 	mqtt_connected = 0;
 }
 
 void mqtt_client_stop(void) {
 	ESP_ERROR_CHECK(esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &disconnect_handler));
-	os_timer_disarm(&mqtt_timer);
+	mqtt_connected = 0;	//client stopped on purpose does not report it
+	hamqtt_disconnected();
 	esp_mqtt_client_stop(client);
 }
 
@@ -163,21 +153,16 @@ uint8_t mqtt_get_connection_status(void) {
     return mqtt_connected;
 }
 
-void mqtt_timer_func (void* arg) {
-	char *data;
-	
-	data = constructDataJSON();
-    if (data) {
-        esp_mqtt_client_publish(client, mqtt_topic, data, 0, 1, 0);
-        free(data);
-    }
+void mqtt_client_handle(void) {
+	if (client != NULL) hamqtt_handle(client);
 }
 
 static void disconnect_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
 {
 	ESP_LOGI(TAG, "MQTT disconnect handler (STA lost connection with AP)");
 	ESP_ERROR_CHECK(esp_event_handler_unregister(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &disconnect_handler));
-	os_timer_disarm(&mqtt_timer);
+	mqtt_connected = 0;	//client stopped on purpose does not report it
+	hamqtt_disconnected();
 	esp_mqtt_client_stop(client);
 }
 

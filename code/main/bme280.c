@@ -37,6 +37,9 @@ int32_t bme_adc_P;
 int32_t bme_adc_H;
 int32_t bme_t_fine;
 
+static uint8_t bme_error = 0;       //set when the sensor does not respond
+static uint8_t bme_configured = 0;
+
 void bme_init(void) {
 	bme_T1 = 0;
 	bme_T2 = 0;
@@ -71,6 +74,8 @@ uint8_t bme_read_data(uint8_t reg)
 	uint8_t tmp = 0;
     if (i2c_master_read_buf(I2C_MASTER_NUM, BME280_ADDR, reg, &tmp, 1) != ESP_OK) {
 		ESP_LOGE(TAG, "Błąd odczytu z BME280");
+		bme_error = 1;
+		return 0;
 	}
 	return tmp;
 }
@@ -78,21 +83,31 @@ uint8_t bme_read_data(uint8_t reg)
 void bme_write_data(uint8_t reg, uint8_t value) {
     if (i2c_master_write_buf(I2C_MASTER_NUM, BME280_ADDR, reg, &value, 1) != ESP_OK) {
 		ESP_LOGE(TAG, "Błąd zapisu do BME280");
+		bme_error = 1;
 	}
 }
 
 uint8_t bme_setup(void) {
+	uint8_t retries = 20;
+
+	bme_configured = 0;
+	bme_error = 0;
 	if(bme_read_data(0xD0) != 0x60) return 0;
 
 	bme_write_data(0xE0, 0xB6);
 
 	vTaskDelay(300 / portTICK_RATE_MS);
-	while((bme_read_data(0xF3) & 0x01) != 0) vTaskDelay(100 / portTICK_RATE_MS);
+	while((bme_read_data(0xF3) & 0x01) != 0) {
+		if (--retries == 0) return 0;
+		vTaskDelay(100 / portTICK_RATE_MS);
+	}
+	if (bme_error) return 0;
 
 	bme_read_compensation_data();
 	bme_set_sampling();
 
-	return 1;
+	bme_configured = !bme_error;
+	return bme_configured;
 }
 
 void bme_read_compensation_data(void)
@@ -125,10 +140,25 @@ void bme_set_sampling(void) {
     bme_write_data(0xF4, 0xB7);
 }
 
-void bme_read_temp_press_and_hum(void) {
+/* Returns 1 when the readings are valid. After a failure the sensor is configured
+ * again by the next call, and readings are available in the following one. */
+uint8_t bme_read_temp_press_and_hum(void) {
+	if (!bme_configured) {
+		bme_setup();
+		return 0;
+	}
+
+	bme_error = 0;
 	bme_adc_T = (bme_read_data(0xFA) << 16) + (bme_read_data(0xFB) << 8) + bme_read_data(0xFC);
 	bme_adc_P = (bme_read_data(0xF7) << 16) + (bme_read_data(0xF8) << 8) + bme_read_data(0xF9);
 	bme_adc_H = (bme_read_data(0xFD) << 8) + bme_read_data(0xFE);
+
+	//These are reset values, reported when there was no measurement (e.g. sensor lost power)
+	if (bme_error || (bme_adc_T == 0x800000) || (bme_adc_P == 0x800000) || (bme_adc_H == 0x8000)) {
+		bme_configured = 0;
+		return 0;
+	}
+	return 1;
 }
 
 double bme_get_temperature(void) {
@@ -198,7 +228,10 @@ double bme_get_altitude(double p, double p0) {
 void bme_update_data(void) {
     bme_data_t tmp_data;
     	
-	bme_read_temp_press_and_hum();
+	if (!bme_read_temp_press_and_hum()) {
+		bme_data_present = 0;	//old values must not be reported as current
+		return;
+	}
 	tmp_data.temperature = bme_get_temperature();
 	tmp_data.pressure = bme_get_pressure(); //value in hPa
 	tmp_data.humidity = bme_get_humidity() * 100; //value in percents

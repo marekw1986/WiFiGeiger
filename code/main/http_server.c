@@ -14,6 +14,7 @@
 #include "config.h"
 #include "wificgi.h"
 #include "mqtt_log.h"
+#include "web_pages.h"
 
 #define EMPTY_STR               	""
 #define OK_STR                  	"ok"
@@ -493,40 +494,33 @@ esp_err_t settings_json_get_handler(httpd_req_t *req)
 }
 
 
-esp_err_t file_get_handler(httpd_req_t *req)
+esp_err_t page_get_handler(httpd_req_t *req)
 {
-	char data[512];
-	
+	const web_page_t *page = req->user_ctx;
+	char cached[64];
+
 	if (!check_authentication(req)) {return ESP_OK;}
-	
-	char *ext = strchr(req->user_ctx, '.')+1;
-	if (ext) {
-		if (strcmp(ext, "js") == 0) {
-			httpd_resp_set_type(req, "application/javascript");
-		}
-		else if (strcmp(ext, "json") == 0) {
-			httpd_resp_set_type(req, "application/json");
-		}
-		else if (strcmp(ext, "png") == 0) {
-			httpd_resp_set_type(req, "image/png");
-		}
+
+	/* The browser keeps the file, but asks every time whether it has changed */
+	bool unchanged = httpd_req_get_hdr_value_str(req, "If-None-Match", cached, sizeof(cached)) == ESP_OK
+	                 && strstr(cached, page->etag) != NULL;
+	httpd_resp_set_type(req, page->type);
+	httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+	httpd_resp_set_hdr(req, "ETag", page->etag);
+	if (unchanged) {
+		httpd_resp_set_status(req, "304 Not Modified");
+		return httpd_resp_send(req, NULL, 0);
 	}
-	FILE* f = fopen((const char*) req->user_ctx, "r");
-	if (f) {
-		uint32_t bytes_read;
-		do {
-			bytes_read = fread(data, 1, sizeof(data), f);
-			httpd_resp_send_chunk(req, data, bytes_read);
-		} while (bytes_read == sizeof(data));
-		fclose(f);	
-		httpd_resp_send_chunk(req, NULL, 0);
-	}
-	else {
-		ESP_LOGE(TAG, "Failed to open file for reading");
-		return ESP_FAIL;
-	}
-    
-    return ESP_OK;
+	if (page->gzipped) httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+	return httpd_resp_send(req, (const char *)page->data, page->size);
+}
+
+/* Redirects to the address given in user_ctx */
+esp_err_t redirect_get_handler(httpd_req_t *req)
+{
+	httpd_resp_set_status(req, "302 Found");
+	httpd_resp_set_hdr(req, "Location", (const char*) req->user_ctx);
+	return httpd_resp_send(req, NULL, 0);
 }
 
 
@@ -667,10 +661,10 @@ httpd_uri_t data_json = {
 httpd_uri_t main_get = {
     .uri       = "/",
     .method    = HTTP_GET,
-    .handler   = file_get_handler,
+    .handler   = redirect_get_handler,
     /* Let's pass response string in user
      * context to demonstrate it's usage */
-     .user_ctx = "/spiffs/ui/index.html"
+     .user_ctx = "/ui/index.html"
 };
 
 httpd_uri_t settings_json = {
@@ -709,157 +703,22 @@ httpd_uri_t token_get = {
      .user_ctx  = NULL
 };
 
-httpd_uri_t config_html_get = {
-    .uri        = "/ui/config.html",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/config.html"
-};
-
-httpd_uri_t form_css_get = {
-    .uri        = "/ui/form.css",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/form.css"
-};
-
-httpd_uri_t index_html_get = {
-    .uri        = "/ui/index.html",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/index.html"
-};
-
 httpd_uri_t ui_get = {
     .uri        = "/ui",
     .method     = HTTP_GET,
-    .handler    = file_get_handler,
+    .handler    = redirect_get_handler,
     /* Let's pass response string in user
      * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/index.html"
-};
-
-httpd_uri_t common_js_get = {
-    .uri        = "/ui/common.js",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/common.js"
-};
-
-httpd_uri_t menu_css_get = {
-    .uri        = "/ui/menu.css",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/menu.css"
-};
-
-httpd_uri_t menu_js_get = {
-    .uri        = "/ui/menu.js",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/menu.js"
-};
-
-httpd_uri_t pass_html_get = {
-    .uri        = "/ui/pass.html",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/pass.html"
-};
-
-httpd_uri_t redirect_html_get = {
-    .uri        = "/ui/redirect.html",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/redirect.html"
-};
-
-httpd_uri_t status_html_get = {
-    .uri        = "/ui/status.html",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/status.html"
-};
-
-httpd_uri_t style_css_get = {
-    .uri        = "/ui/style.css",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/style.css"
+     .user_ctx  = "/ui/index.html"
 };
 
 httpd_uri_t wifi_get = {
     .uri        = "/ui/wifi",
     .method     = HTTP_GET,
-    .handler    = file_get_handler,
+    .handler    = redirect_get_handler,
     /* Let's pass response string in user
      * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/wifi/wifi.html"
-};
-
-httpd_uri_t wifi_html_get = {
-    .uri        = "/ui/wifi/wifi.html",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/wifi/wifi.html"
-};
-
-httpd_uri_t connecting_html_get = {
-    .uri        = "/ui/wifi/connecting.html",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/wifi/connecting.html"
-};
-
-httpd_uri_t icons_png_get = {
-    .uri        = "/ui/wifi/icons.png",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/wifi/icons.png"
-};
-
-httpd_uri_t wifi_css_get = {
-    .uri        = "/ui/wifi/wifi.css",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/wifi/wifi.css"
-};
-
-httpd_uri_t wifi_140medley_get = {
-    .uri        = "/ui/wifi/140medley.js",
-    .method     = HTTP_GET,
-    .handler    = file_get_handler,
-    /* Let's pass response string in user
-     * context to demonstrate it's usage */
-     .user_ctx  = "/spiffs/ui/wifi/140medley.js"
+     .user_ctx  = "/ui/wifi/wifi.html"
 };
 
 httpd_handle_t start_webserver(void)
@@ -867,7 +726,7 @@ httpd_handle_t start_webserver(void)
     httpd_handle_t server = NULL;
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.lru_purge_enable = true;
-    config.max_uri_handlers = 30;
+    config.max_uri_handlers = 15 + web_pages_count;
 
     // Start the httpd server
     ESP_LOGI(TAG, "Starting server on port: '%d'", config.server_port);
@@ -887,23 +746,17 @@ httpd_handle_t start_webserver(void)
         httpd_register_uri_handler(server, &sysinfo_json);
         httpd_register_uri_handler(server, &wifiinfo_json);
         httpd_register_uri_handler(server, &token_get);
-        httpd_register_uri_handler(server, &config_html_get);
-        httpd_register_uri_handler(server, &form_css_get);
-        httpd_register_uri_handler(server, &index_html_get);
         httpd_register_uri_handler(server, &ui_get);
-        httpd_register_uri_handler(server, &common_js_get);
-        httpd_register_uri_handler(server, &menu_css_get);
-        httpd_register_uri_handler(server, &menu_js_get);
-        httpd_register_uri_handler(server, &pass_html_get);
-        httpd_register_uri_handler(server, &redirect_html_get);
-        httpd_register_uri_handler(server, &status_html_get);
-        httpd_register_uri_handler(server, &style_css_get);
         httpd_register_uri_handler(server, &wifi_get);
-        httpd_register_uri_handler(server, &wifi_html_get);
-        httpd_register_uri_handler(server, &connecting_html_get);
-        httpd_register_uri_handler(server, &icons_png_get);
-        httpd_register_uri_handler(server, &wifi_css_get);
-        httpd_register_uri_handler(server, &wifi_140medley_get);
+        for (int i = 0; i < web_pages_count; i++) {
+            const httpd_uri_t page_get = {
+                .uri       = web_pages[i].uri,
+                .method    = HTTP_GET,
+                .handler   = page_get_handler,
+                .user_ctx  = (void*) &web_pages[i]
+            };
+            httpd_register_uri_handler(server, &page_get);
+        }
 
         return server;
     }

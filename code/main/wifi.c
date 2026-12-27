@@ -23,29 +23,83 @@ static EventGroupHandle_t s_wifi_event_group;
 static const char *TAG = "WiFi driver";
 
 static int s_retry_num = 0;
+static os_timer_t reconnect_timer;
 uint8_t sta_reconnect = 1;
 conTryStatus_t connTryStatus=CONNTRY_IDLE;
+
+/* Several access points may share one name. By default the first one found is
+ * used, so ask for a scan of all channels and the strongest signal. The saved
+ * configuration is written again only if it differs. */
+static void use_strongest_ap(void)
+{
+	wifi_config_t wifi_config;
+
+	if (esp_wifi_get_config(ESP_IF_WIFI_STA, &wifi_config) != ESP_OK) return;
+	if (wifi_config.sta.scan_method == WIFI_ALL_CHANNEL_SCAN && wifi_config.sta.sort_method == WIFI_CONNECT_AP_BY_SIGNAL) return;
+	wifi_config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+	wifi_config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+	esp_err_t err = esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_config);
+	if (err != ESP_OK) ESP_LOGW(TAG, "Can't set the scan method (0x%x)", err);
+}
+
+static void reconnect_timer_func(void* param);
+
+static void reconnect_later(void)
+{
+	os_timer_disarm(&reconnect_timer);
+	os_timer_setfn(&reconnect_timer, reconnect_timer_func, NULL);
+	os_timer_arm(&reconnect_timer, WIFI_SLOW_RETRY_MS, 0);
+}
+
+/* A failed attempt ends with WIFI_EVENT_STA_DISCONNECTED, which calls for the
+ * next one. If it can't even start, there is no event, so the timer is used. */
+static void reconnect(void)
+{
+	wifi_mode_t mode;
+
+	/* After leaving the AP mode WIFI_EVENT_STA_START connects again */
+	if (!sta_reconnect || (esp_wifi_get_mode(&mode) == ESP_OK && mode == WIFI_MODE_AP)) return;
+	esp_err_t err = esp_wifi_connect();
+	if (err != ESP_OK) {
+		ESP_LOGW(TAG, "Can't start connecting (0x%x)", err);
+		reconnect_later();
+	}
+}
+
+static void reconnect_timer_func(void* param)
+{
+	reconnect();
+}
 
 static void event_handler(void* arg, esp_event_base_t event_base,
                                 int32_t event_id, void* event_data)
 {
 	if (event_base == WIFI_EVENT) {
 		if (event_id == WIFI_EVENT_STA_START) {
-			esp_wifi_connect();
-            sta_reconnect = 1;
-            s_retry_num = 0;
+			os_timer_disarm(&reconnect_timer);
+			sta_reconnect = 1;
+			s_retry_num = 0;
+			use_strongest_ap();
+			reconnect();
+		}
+		else if (event_id == WIFI_EVENT_STA_CONNECTED) {
+			wifi_ap_record_t ap;
+			if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+				ESP_LOGI(TAG, "connected to "MACSTR", channel %d, %d dBm", MAC2STR(ap.bssid), ap.primary, ap.rssi);
+			}
 		}
 		else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
 			if (sta_reconnect) {
-				if (s_retry_num < EXAMPLE_ESP_MAXIMUM_RETRY)  {
-					esp_wifi_connect();
-					conTryStatus = CONNTRY_WORKING;
+				if (s_retry_num < WIFI_FAST_RETRIES)  {
 					s_retry_num++;
+					conTryStatus = CONNTRY_WORKING;
 					ESP_LOGI(TAG, "retry to connect to the AP");
+					reconnect();
 				}
 				else {
 					conTryStatus = CONNTRY_FAIL;
-					ESP_LOGI(TAG,"connect to the AP fail");
+					ESP_LOGI(TAG,"connect to the AP fail, next attempt in %d s", WIFI_SLOW_RETRY_MS/1000);
+					reconnect_later();
 				}
 			}
 		}
@@ -68,6 +122,7 @@ static void event_handler(void* arg, esp_event_base_t event_base,
 					 ip4addr_ntoa(&event->ip_info.ip));
             
 			s_retry_num = 0;
+			os_timer_disarm(&reconnect_timer);
 		}
 	}    
 }
@@ -272,9 +327,14 @@ void wifi_connect_to_ap(const char* ssid, const char* password) {
         return;
     } 
 
-    strncpy((char*)wifi_sta_config.sta.ssid, ssid, sizeof(wifi_sta_config.sta.ssid)-1);
-    strncpy((char*)wifi_sta_config.sta.password, password, sizeof(wifi_sta_config.sta.password)-1);       
-    if (strlen((char *)wifi_sta_config.sta.password)) {
+    if ( (strlen(ssid) > sizeof(wifi_sta_config.sta.ssid)) || (strlen(password) > sizeof(wifi_sta_config.sta.password)) ) return;
+
+    /* Values of the full length (32 and 64 characters) have no terminating zero */
+    memset(wifi_sta_config.sta.ssid, 0, sizeof(wifi_sta_config.sta.ssid));
+    memset(wifi_sta_config.sta.password, 0, sizeof(wifi_sta_config.sta.password));
+    memcpy(wifi_sta_config.sta.ssid, ssid, strlen(ssid));
+    memcpy(wifi_sta_config.sta.password, password, strlen(password));
+    if (strlen(password)) {
         wifi_sta_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
     }
     else {

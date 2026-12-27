@@ -11,14 +11,17 @@
 #include "cJSON.h"
 #include "wifi.h"
 #include "wificgi.h"
+#include "form.h"
+
+#define MAX_BODY_LEN	1024
 
 static const char *TAG = "HTTPD-WiFiCGI";
 
 uint16_t ap_count = 0;
 wifi_ap_record_t *ap_info;
 
-char new_ssid[32];
-char new_password[64];
+char new_ssid[33];
+char new_password[65];
 
 static int scanInProgress = 0;
 os_timer_t scan_timer;
@@ -109,55 +112,57 @@ esp_err_t setmode_cgi_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Reads the POST body as a string to be freed by the caller, NULL on error */
+static char* read_body(httpd_req_t *req)
+{
+	size_t received = 0;
+	char *buf;
+
+	if (req->content_len == 0 || req->content_len > MAX_BODY_LEN) return NULL;
+	buf = malloc(req->content_len + 1);
+	if (buf == NULL) return NULL;
+	while (received < req->content_len) {
+		int ret = httpd_req_recv(req, buf + received, req->content_len - received);
+		if (ret <= 0) {
+			free(buf);
+			return NULL;
+		}
+		received += ret;
+	}
+	buf[received] = '\0';
+	return buf;
+}
+
 esp_err_t connect_cgi_post_handler(httpd_req_t *req)
 {
-    char*  buf;
-    size_t buf_len;
-    
-    if (!check_authentication(req)) {return ESP_OK;}
+	char essid[sizeof(new_ssid)];
+	char passwd[sizeof(new_password)];
+	const char *error = NULL;
 
-    /* Read URL query string length and allocate memory for length + 1,
-     * extra byte for null termination */
-    buf_len = (req->content_len) + 1;
-    if (buf_len > 1) {
-        buf = malloc(buf_len);
-        if (buf) {
-			int ret = httpd_req_recv(req, buf, buf_len);
-			if (ret <= 0) {
-				if (ret == HTTPD_SOCK_ERR_TIMEOUT) {httpd_resp_send_408(req);}
-				return ESP_FAIL;
-			}
-			buf[ret] = '\0';
-			ESP_LOGI(TAG, "Found POST data => %s", buf);
-			char param[32];
-			if (httpd_query_key_value(buf, "essid", param, sizeof(param)) == ESP_OK) {
-				ESP_LOGI(TAG, "ESSID: %s", param);
-                strncpy(new_ssid, param, sizeof(new_ssid)-1);
-			}
-            else {
-                free(buf);
-                httpd_resp_send(req, "", strlen(""));
-                return ESP_OK;
-            }
-			if (httpd_query_key_value(buf, "passwd", param, sizeof(param)) == ESP_OK) {
-				ESP_LOGI(TAG, "Password: %s", param);
-                strncpy(new_password, param, sizeof(new_password)-1);
-			}
-            else {
-                free(buf);
-                httpd_resp_send(req, "", strlen(""));
-                return ESP_OK;
-            }
-			os_timer_disarm(&connect_timer);
-			os_timer_setfn(&connect_timer, connect_timer_func, NULL);
-			os_timer_arm(&connect_timer, 500, 0);	            
-            //wifi_disconnect_sta();
-            //wifi_connect_sta(ssid, password);
-			free(buf);
-		}
-    }
-    /* Send response with custom headers and body set as the
-     * string passed in user context*/
+	if (!check_authentication(req)) {return ESP_OK;}
+
+	char *buf = read_body(req);
+	if (form_get_value(buf, "essid", essid, sizeof(essid)) != ESP_OK || essid[0] == '\0') {
+		error = "Nie wybrano sieci WiFi.";
+	}
+	else if (form_get_value(buf, "passwd", passwd, sizeof(passwd)) != ESP_OK
+	         || (passwd[0] != '\0' && strlen(passwd) < 8)) {
+		error = "Haslo musi miec od 8 do 64 znakow (albo byc puste, jesli siec jest otwarta).";
+	}
+	free(buf);
+	if (error) {
+		httpd_resp_set_status(req, HTTPD_400);
+		httpd_resp_set_type(req, "text/plain");
+		return httpd_resp_send(req, error, strlen(error));
+	}
+
+	ESP_LOGI(TAG, "ESSID: %s", essid);
+	strcpy(new_ssid, essid);
+	strcpy(new_password, passwd);
+	os_timer_disarm(&connect_timer);
+	os_timer_setfn(&connect_timer, connect_timer_func, NULL);
+	os_timer_arm(&connect_timer, 500, 0);
+
     httpd_resp_set_hdr(req, "Location", "/ui/wifi/connecting.html");
     httpd_resp_set_status(req, "301 Moved Permanently");
     httpd_resp_send(req, "", strlen(""));
@@ -221,6 +226,9 @@ void scan_end_event(void* handler_arg, esp_event_base_t base, int32_t id, void* 
 				ESP_LOGI(TAG, "RSSI \t\t%d", ap_info[i].rssi);
 				ESP_LOGI(TAG, "Channel \t\t%d\n", ap_info[i].primary);
 			}
+		}
+		else {
+			ap_count = 0;
 		}
 	}
 }
@@ -311,8 +319,15 @@ static void scan_timer_func(void* param) {
 		free(ap_info);
 		ap_info = NULL;
 	}
-	esp_wifi_scan_start(&scan_config, false);
-	scanInProgress = 1;	
+	ap_count = 0;
+	/* Set before the start, as the scan may end before this function does */
+	scanInProgress = 1;
+	esp_err_t err = esp_wifi_scan_start(&scan_config, false);
+	if (err != ESP_OK) {
+		/* The page asks again in a second, which starts the next scan */
+		scanInProgress = 0;
+		ESP_LOGW(TAG, "Can't start scanning (0x%x)", err);
+	}
 }
 
 static void connect_timer_func(void* param) {

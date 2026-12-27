@@ -773,16 +773,6 @@ void stop_webserver(httpd_handle_t server)
 
 static httpd_handle_t server = NULL;
 
-static void disconnect_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
-{
-    httpd_handle_t* server = (httpd_handle_t*) arg;
-    if (*server) {
-        ESP_LOGI(TAG, "Stopping webserver");
-        stop_webserver(*server);
-        *server = NULL;
-    }
-}
-
 static void connect_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
 {
     httpd_handle_t* server = (httpd_handle_t*) arg;
@@ -793,10 +783,12 @@ static void connect_handler(void* arg, esp_event_base_t event_base, int32_t even
 }
 
 
+/* The server keeps running without the WiFi connection, as it is also needed by
+ * the clients of the access point. The events start it only if it could not be
+ * started before. */
 void http_server_init (void) {	
 	ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &connect_handler, &server));
 	ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_START, &connect_handler, &server));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &disconnect_handler, &server));
     server = start_webserver();
 }
 

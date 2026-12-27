@@ -5,7 +5,10 @@
 
 #define EXAMPLE_ESP_WIFI_SSID      SSID
 #define EXAMPLE_ESP_WIFI_PASS      PASSWORD
-#define EXAMPLE_ESP_MAXIMUM_RETRY  100
+/* The first attempts follow each other at once, the next ones are made every
+ * WIFI_SLOW_RETRY_MS until the connection is back */
+#define WIFI_FAST_RETRIES          10
+#define WIFI_SLOW_RETRY_MS         30000
 
 #define EXAMPLE_ESP_SOFTAP_WIFI_SSID	"wifiGeiger"
 #define EXAMPLE_ESP_SOFTAP_WIFI_PASS	AP_PASSWORD

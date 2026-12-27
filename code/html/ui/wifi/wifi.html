@@ -12,12 +12,28 @@
 var xhr=j();
 var currAp="";
 
+/* The icons go from the weakest signal (0) to the strongest (4), rssi is in dBm */
+function signalLevel(rssi) {
+	return Math.max(0, Math.min(4, Math.floor((rssi+95)/10)));
+}
+
+/* Several access points may share one name: keep only the strongest of them */
+function uniqueAPs(aps) {
+	var result=[];
+	for (var i=0; i<aps.length; i++) {
+		if (aps[i].essid=="") continue;
+		var j=0;
+		while (j<result.length && result[j].essid!=aps[i].essid) j++;
+		if (j==result.length || aps[i].rssi>result[j].rssi) result[j]=aps[i];
+	}
+	return result;
+}
+
 function createInputForAp(ap) {
-	if (ap.essid=="" && ap.rssi==0) return;
 	var div=document.createElement("div");
 	div.id="apdiv";
 	var rssi=document.createElement("div");
-	var rssiVal=-Math.floor(ap.rssi/51)*32;
+	var rssiVal=-signalLevel(ap.rssi)*32;
 	rssi.className="icon";
 	rssi.style.backgroundPosition="0px "+rssiVal+"px";
 	var encrypt=document.createElement("div");
@@ -52,21 +68,23 @@ function getSelectedEssid() {
 
 
 function scanAPs() {
-	xhr.open("GET", "wifiscan.cgi");
+	xhr.open("GET", "/ui/wifiscan.cgi");
 	xhr.onreadystatechange=function() {
 		if (xhr.readyState==4 && xhr.status>=200 && xhr.status<300) {
 			var data=JSON.parse(xhr.responseText);
 			currAp=getSelectedEssid();
-			if (data.result.inProgress=="0" && data.result.APs.length>1) {
+			if (data.result.inProgress=="0" && data.result.APs.length>0) {
 				$("#aps").innerHTML="";
-				for (var i=0; i<data.result.APs.length; i++) {
-					if (data.result.APs[i].essid=="" && data.result.APs[i].rssi==0) continue;
-					$("#aps").appendChild(createInputForAp(data.result.APs[i]));
+				var aps=uniqueAPs(data.result.APs);
+				for (var i=0; i<aps.length; i++) {
+					$("#aps").appendChild(createInputForAp(aps[i]));
 				}
 				window.setTimeout(scanAPs, 20000);
 			} else {
 				window.setTimeout(scanAPs, 1000);
 			}
+		} else if (xhr.readyState==4) {
+			window.setTimeout(scanAPs, 5000);
 		}
 	}
 	xhr.send();
@@ -80,14 +98,14 @@ window.onload=function(e) {
 		currAp = data.ssid;
 		wifi_mode.innerHTML = data.mode;
 		if (data.mode === "STA") {
-			wifi_ap_warn.innerHTML = "Kliknij <a href=\"setmode.cgi?mode=3\">tutaj</a> aby przejść do trybu AP+STA.";
+			wifi_ap_warn.innerHTML = "Kliknij <a href=\"/ui/setmode.cgi?mode=3\">tutaj</a> aby przejść do trybu AP+STA.";
 			scanAPs();
 		}
 		else if (data.mode === "AP") {
-			wifi_ap_warn.innerHTML = "<b>Skanowanie nie jest możliwe w tym trybie.</b> Kliknij <a href=\"setmode.cgi?mode=3\">tutaj</a> aby przejść do trybu AP+STA.";
+			wifi_ap_warn.innerHTML = "<b>Skanowanie nie jest możliwe w tym trybie.</b> Kliknij <a href=\"/ui/setmode.cgi?mode=3\">tutaj</a> aby przejść do trybu AP+STA.";
 		}
 		else if (data.mode === "AP+STA") {
-			wifi_ap_warn.innerHTML = "Kliknij <a href=\"setmode.cgi?mode=1\">tutaj</a> aby przejść do trybu STA.";
+			wifi_ap_warn.innerHTML = "Kliknij <a href=\"/ui/setmode.cgi?mode=1\">tutaj</a> aby przejść do trybu STA.";
 			scanAPs();
 		}
 	}, function(xhr) { console.error(xhr); })
@@ -103,7 +121,7 @@ Obecny tryb pracy:&nbsp;
 <div style="display: inline-block;" id="wifi_mode"></div><br>
 <div style="display: inline-block;" id="wifi_ap_warn"></div>
 
-<form name="wifiform" action="connect.cgi" method="post">
+<form name="wifiform" action="/ui/connect.cgi" method="post">
 <p>
 Wybierz jedną z dostępnych sieci...<br>
 <div id="aps">Skanowanie...</div>
